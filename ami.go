@@ -392,7 +392,7 @@ func readMessage(r *bufio.Reader) (m map[string]string, err error) {
 			outputExist = true
 		} else {
 			if _,ok := m[key]; ok {
-				m[key]=m[key] + '\n' + value
+				m[key]=m[key] + "\n" + value
 			} else {
 				m[key] = value
 			}
