@@ -411,23 +411,44 @@ func serialize(data map[string]string) []byte {
 }
 
 func (a *amiAdapter) reader(conn net.Conn, stop <-chan struct{}, readErrChan chan error) {
-	chanErr := make(chan error)
-	chanEvents := make(chan map[string]string)
+	// Buffered (size 1) + select-on-stop in the inner goroutine so it cannot
+	// leak when the outer reader exits via <-stop. Without this, the inner
+	// goroutine blocks forever on `chanEvents <- event` (or `chanErr <- err`)
+	// because nobody drains those channels after stop, and there is no way
+	// for it to observe stop directly.
+	chanErr := make(chan error, 1)
+	chanEvents := make(chan map[string]string, 1)
+	innerDone := make(chan struct{})
 	go func() {
+		defer close(innerDone)
 		bufReader := bufio.NewReaderSize(conn, 8192)
 		for i := 0; ; i++ {
-			var event map[string]string
-			var err error
-			event, err = readMessage(bufReader)
+			event, err := readMessage(bufReader)
 			if err != nil {
-				chanErr <- err
+				select {
+				case chanErr <- err:
+				case <-stop:
+				}
 				return
 			}
 
 			event["#"] = strconv.Itoa(i)
 			event["TimeReceived"] = time.Now().Format(time.RFC3339Nano)
-			chanEvents <- event
+			select {
+			case chanEvents <- event:
+			case <-stop:
+				return
+			}
 		}
+	}()
+
+	defer func() {
+		// Closing the connection unblocks readMessage in the inner goroutine,
+		// guaranteeing it returns even if it was waiting on the socket when
+		// stop fired. Then we wait for it to actually exit before returning
+		// so callers see a fully-released reader.
+		_ = conn.Close()
+		<-innerDone
 	}()
 
 	for {
